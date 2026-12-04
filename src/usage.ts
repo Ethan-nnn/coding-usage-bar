@@ -66,8 +66,11 @@ export function makeProviderUsage(input: {
   planType?: string | null;
   sessionId?: string | null;
   model?: string | null;
-  fiveHour: UsageWindow;
-  sevenDay: UsageWindow;
+  // A provider may report only one window (Claude Code drops the 5h window
+  // while the API is not reporting it), so absent windows are left out of the
+  // record rather than blocking it.
+  fiveHour: UsageWindow | null;
+  sevenDay: UsageWindow | null;
 }): ProviderUsage {
   return {
     provider: input.provider,
@@ -78,6 +81,8 @@ export function makeProviderUsage(input: {
     // providers' serialized shapes stay byte-identical.
     ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     ...(input.model !== undefined ? { model: input.model } : {}),
-    windows: [input.fiveHour, input.sevenDay],
+    windows: [input.fiveHour, input.sevenDay].filter(
+      (window): window is UsageWindow => window !== null,
+    ),
   };
 }

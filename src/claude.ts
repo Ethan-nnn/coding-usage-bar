@@ -13,10 +13,17 @@ export function usageFromClaudeStatusLine(input: unknown): ProviderUsage {
     throw new Error("Claude usage unavailable: status line input has no rate_limits field");
   }
 
+  // Claude Code omits a window the API is not reporting right now: five_hour is
+  // documented as "present only while the API reports it and its resets_at has
+  // not passed". Requiring both windows made the ingest reject the whole
+  // payload for as long as the 5h window stayed unreported, which froze
+  // latest.json -- and the menu bar reading it -- on the last sample that had
+  // both. Keep whichever windows carry a real signal; the analysis layer
+  // already reports a missing window as unavailable instead of guessing 0%.
   const fiveHour = normalizeWindow("five_hour", rateLimits.five_hour, 300);
   const sevenDay = normalizeWindow("seven_day", rateLimits.seven_day, 10080);
-  if (!fiveHour || !sevenDay) {
-    throw new Error("Claude usage unavailable: missing five_hour or seven_day rate limit window");
+  if (!fiveHour && !sevenDay) {
+    throw new Error("Claude usage unavailable: no usable five_hour or seven_day rate limit window");
   }
 
   const sessionId = asNonEmptyString(record.session_id);

@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { mergeClaudeUsage, usageFromClaudeStatusLine } from "../dist/claude.js";
 import { collectCodexUsage } from "../dist/codex.js";
 import { collectKimiUsage, probeKimiAccessFrozen, readClaudeLanesKimiConfig, resolveKimiConfig, usageFromKimiUsages } from "../dist/kimi.js";
@@ -27,6 +29,55 @@ test("usageFromClaudeStatusLine normalizes status line rate limits", () => {
 
 test("usageFromClaudeStatusLine rejects missing usage", () => {
   assert.throws(() => usageFromClaudeStatusLine({}), /rate_limits/);
+});
+
+test("usageFromClaudeStatusLine keeps seven_day when the API omits five_hour", () => {
+  // Claude Code sends five_hour only while the API reports it and its
+  // resets_at has not passed; the payload must not be rejected for that.
+  const usage = usageFromClaudeStatusLine({
+    session_id: "session-a",
+    rate_limits: { seven_day: { used_percentage: 16, resets_at: 1796799600 } },
+  });
+
+  assert.deepEqual(usage.windows.map((window) => window.name), ["seven_day"]);
+  assert.equal(usage.windows[0].usedPercent, 16);
+  assert.equal(usage.windows[0].resetsAt, "2026-12-09T07:00:00.000Z");
+  assert.equal(usage.sessionId, "session-a");
+});
+
+test("usageFromClaudeStatusLine keeps five_hour when the API omits seven_day", () => {
+  const usage = usageFromClaudeStatusLine({
+    rate_limits: { five_hour: { used_percentage: 42, resets_at: "2026-05-08T02:00:00Z" } },
+  });
+
+  assert.deepEqual(usage.windows.map((window) => window.name), ["five_hour"]);
+  assert.equal(usage.windows[0].usedPercent, 42);
+});
+
+test("usageFromClaudeStatusLine rejects a payload with no usable window", () => {
+  assert.throws(() => usageFromClaudeStatusLine({ rate_limits: {} }), /five_hour or seven_day/);
+  assert.throws(
+    () => usageFromClaudeStatusLine({ rate_limits: { five_hour: { used_percentage: 42 } } }),
+    /five_hour or seven_day/,
+  );
+});
+
+test("ingest claude-statusline stores a seven_day-only payload", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "coding-usage-bar-ingest-"));
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "ingest", "claude-statusline"], {
+    encoding: "utf8",
+    input: JSON.stringify({
+      session_id: "session-a",
+      rate_limits: { seven_day: { used_percentage: 16, resets_at: 1796799600 } },
+    }),
+    env: { ...process.env, HOME: home },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  const latest = loadLatestUsage("claude", buildPaths(home));
+  assert.deepEqual(latest.windows.map((window) => window.name), ["seven_day"]);
+  assert.equal(latest.windows[0].usedPercent, 16);
 });
 
 test("usageFromClaudeStatusLine keeps session attribution", () => {
@@ -102,6 +153,29 @@ test("mergeClaudeUsage passes incoming through without previous", () => {
   };
 
   assert.equal(mergeClaudeUsage(null, incoming).windows[0].usedPercent, 4);
+});
+
+test("mergeClaudeUsage drops a window the incoming payload no longer reports", () => {
+  const previous = {
+    ...claudeUsageBase,
+    observedAt: "2026-12-04T01:20:00.000Z",
+    windows: [
+      { name: "five_hour", windowMinutes: 300, usedPercent: 0, resetsAt: "2026-12-04T01:20:00.000Z" },
+      { name: "seven_day", windowMinutes: 10080, usedPercent: 9, resetsAt: "2026-12-09T07:00:00.000Z" },
+    ],
+  };
+  const incoming = {
+    ...claudeUsageBase,
+    observedAt: "2026-12-04T14:22:16.000Z",
+    windows: [
+      { name: "seven_day", windowMinutes: 10080, usedPercent: 16, resetsAt: "2026-12-09T07:00:00.000Z" },
+    ],
+  };
+
+  const merged = mergeClaudeUsage(previous, incoming);
+
+  assert.deepEqual(merged.windows.map((window) => window.name), ["seven_day"]);
+  assert.equal(merged.windows[0].usedPercent, 16);
 });
 
 test("writeUsageSnapshot stores merged latest but raw sample", () => {
